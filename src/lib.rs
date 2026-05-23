@@ -1,10 +1,7 @@
-use std::error::Error;
-use std::fmt::{self};
+use comfy_table::Table;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::process;
-
-use comfy_table::Table;
 
 const DEFAULT_TASK_FILE_PATH: &str = "./tasks.txt";
 
@@ -32,77 +29,81 @@ impl fmt::Display for Task {
     }
 }
 
+pub fn init() {
+    match File::create(DEFAULT_TASK_FILE_PATH) {
+        Ok(_) => println!("Task manager init complete"),
+        Err(err) => eprintln!("ERROR: {err}"),
+    };
+}
+
 impl TaskList {
-    fn split_task_string(line: &str) -> Task {
+    fn split_task_string(line: &str) -> Result<Task, String> {
         let line_data: Vec<&str> = line.split(",").collect();
         if line_data.len() < 3 {
-            eprintln!(
-                "Problem split data.\nAdd argument --reset for recreate file with tasks or edit file with tasks(line format: 'ID,task,done')"
+            return Err(
+                "Problem split data.\nAdd argument --reset for recreate file with tasks or edit file with tasks(line format: 'ID,task,done')".to_string(),
             );
-            process::exit(1);
         }
         let task_id: u32 = line_data[0].parse().unwrap();
         let task_text = line_data[1];
         let task_done: bool = line_data[2].parse().unwrap();
 
-        Task::new(task_id, task_text.to_string(), task_done)
+        Ok(Task::new(task_id, task_text.to_string(), task_done))
     }
 
-    pub fn new() -> Self {
+    pub fn new() -> Result<Self, String> {
         let mut tasks_list: Vec<Task> = Vec::new();
         let mut content = String::new();
         let mut file = match File::open(DEFAULT_TASK_FILE_PATH) {
             Ok(file) => file,
             Err(err) => match err.kind() {
                 ErrorKind::NotFound => match File::create(DEFAULT_TASK_FILE_PATH) {
-                    Ok(fc) => fc,
+                    Ok(_) => {
+                        println!("Task file init");
+                        return Ok(Self {
+                            tasks: vec![],
+                            file_path: DEFAULT_TASK_FILE_PATH,
+                        });
+                    }
                     Err(e) => {
-                        eprintln!("Problem creating file.\nERROR: {e}");
-                        process::exit(1);
+                        return Err(format!("Problem creating file.\nERROR: {e}"));
                     }
                 },
-                _ => {
-                    eprintln!("Problem open file.\nERROR: {err}");
-                    process::exit(1);
-                }
+                _ => return Err(format!("Problem open file.\nERROR: {err}")),
             },
         };
 
         let _ = match file.read_to_string(&mut content) {
             Ok(size) => size,
-            Err(err) => {
-                eprintln!("Problem reading file.\nERROR: {err}");
-                process::exit(1);
-            }
+            Err(err) => return Err(format!("Problem reading file.\nERROR: {err}")),
         };
 
         for line in content.lines() {
-            let task = Self::split_task_string(line);
+            let task = Self::split_task_string(line)?;
             tasks_list.push(task);
         } // Реализовать получения и создания списка задач
 
-        Self {
+        Ok(Self {
             tasks: tasks_list,
             file_path: DEFAULT_TASK_FILE_PATH,
-        }
+        })
     }
 
-    pub fn view_task_list(&self) {
+    pub fn view_task_list(&self) -> Result<(), String> {
         if self.tasks.is_empty() {
-            println!("You don't have any tasks");
-            process::exit(1);
+            return Err("You don't have any tasks".to_string());
         }
         println!("--- Task List ---\n");
         for task in &self.tasks {
             println!("{task}");
         }
         println!("\n-----------------");
+        Ok(())
     }
 
-    pub fn view_task_list_on_table(&self) {
+    pub fn view_task_list_on_table(&self) -> Result<(), String> {
         if self.tasks.is_empty() {
-            println!("You don't have any tasks");
-            process::exit(1);
+            return Err("You don't have any tasks".to_string());
         }
 
         let mut table = Table::new();
@@ -117,28 +118,34 @@ impl TaskList {
         }
 
         println!("{table}");
+        Ok(())
     }
 
-    pub fn add_task(&mut self, text: &str) -> Result<(), Box<dyn Error>> {
+    pub fn add_task(&mut self, text: &str) -> Result<(), String> {
         let index = match self.tasks.last() {
             Some(value) => value.id,
             None => 0,
         };
-        let mut file = OpenOptions::new()
+        let mut file = match OpenOptions::new()
             .append(true)
             .create(true)
-            .open(DEFAULT_TASK_FILE_PATH)?;
+            .open(DEFAULT_TASK_FILE_PATH)
+        {
+            Ok(file) => file,
+            Err(err) => return Err(format!("ERROR: {err}")),
+        };
         let task = Task::new(index + 1, text.to_string(), false);
-        file.write_all(format!("{},{},{}\n", index + 1, text, false).as_bytes())?;
-        println!("Task created!");
+        match file.write_all(format!("{},{},{}\n", index + 1, text, false).as_bytes()) {
+            Ok(_) => println!("Task created!"),
+            Err(err) => return Err(format!("ERROR: {err}")),
+        };
         self.tasks.push(task);
         Ok(())
     }
 
-    pub fn complete_task(&mut self, ids: &[String]) -> Result<(), Box<dyn Error>> {
+    pub fn complete_task(&mut self, ids: &[String]) -> Result<(), String> {
         if self.tasks.is_empty() {
-            println!("You don't have any tasks");
-            process::exit(1);
+            return Err("You don't have any tasks".to_string());
         }
         let mut update_content = Vec::new();
         for task in &mut self.tasks {
@@ -148,14 +155,15 @@ impl TaskList {
             }
             update_content.push(format!("{},{},{}\n", task.id, task.text, task.done));
         }
-        fs::write(DEFAULT_TASK_FILE_PATH, update_content.join(""))?;
+        if let Err(err) = fs::write(DEFAULT_TASK_FILE_PATH, update_content.join("")) {
+            return Err(format!("ERROR: {err}"));
+        };
         Ok(())
     }
 
-    pub fn remove_task(&mut self, ids: &[String]) -> Result<(), Box<dyn Error>> {
+    pub fn remove_task(&mut self, ids: &[String]) -> Result<(), String> {
         if self.tasks.is_empty() {
-            println!("You don't have any tasks");
-            process::exit(1);
+            return Err("You don't have any tasks".to_string());
         }
 
         let mut update_content = Vec::new();
@@ -167,18 +175,18 @@ impl TaskList {
             update_content.push(format!("{},{},{}\n", task.id, task.text, task.done));
         }
 
-        fs::write(DEFAULT_TASK_FILE_PATH, update_content.join(""))?;
+        if let Err(err) = fs::write(DEFAULT_TASK_FILE_PATH, update_content.join("")) {
+            return Err(format!("ERROR: {err}"));
+        };
         Ok(())
     }
 
-    pub fn reset(&self) -> Result<(), Box<dyn Error>> {
-        let _file = File::create(DEFAULT_TASK_FILE_PATH)?;
+    pub fn reset(&self) -> Result<(), String> {
+        match File::create(DEFAULT_TASK_FILE_PATH) {
+            Ok(_) => println!("All task delete"),
+            Err(err) => return Err(format!("ERROR: {err}")),
+        };
 
-        println!("All tasks delete");
         Ok(())
     }
 }
-
-// MARK: Test Module
-#[cfg(test)]
-mod tests {}
